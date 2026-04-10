@@ -18,108 +18,114 @@ html,body{width:100%;height:100%;overflow:hidden;background:#1565c0;font-family:
 <script type="text/babel">
 const {useState,useEffect,useRef,useCallback}=React;
 
-/* ══ Google Apps Script URL ═══════════════════════════════════════════
-   スプレッドシートのApps ScriptにGASコードを貼り付けてデプロイ後、
-   下のURLに置き換えてください（空欄=ローカルランキングのみ）        */
-const GAS_URL = 'https://script.google.com/macros/s/AKfycbz1FN6Sn4x6hF5ml2WtdiSVSGdV-588j0dcCACiRarhN_hQS_m_6aR3xg4qImW2SuC1/exec';
-/* ══════════════════════════════════════════════════════════════════ */
-
-/* ── GAS API ── */
-async function gasWrite(name,score){
-  if(!GAS_URL)return;
-  try{await fetch(`${GAS_URL}?a=w&n=${encodeURIComponent(name)}&s=${score}&t=${Date.now()}`,{mode:'no-cors'});}catch(_){}
-}
-async function gasRead(){
-  if(!GAS_URL)return[];
-  try{const r=await fetch(`${GAS_URL}?a=r&t=${Date.now()}`);const d=await r.json();return Array.isArray(d.r)?d.r:[];}catch(_){return[];}
-}
+/* ══ GAS ══ */
+const GAS_URL='';
+async function gasWrite(n,s){if(!GAS_URL)return;try{await fetch(`${GAS_URL}?a=w&n=${encodeURIComponent(n)}&s=${s}&t=${Date.now()}`,{mode:'no-cors'});}catch(_){}}
+async function gasRead(){if(!GAS_URL)return[];try{const r=await fetch(`${GAS_URL}?a=r&t=${Date.now()}`);const d=await r.json();return Array.isArray(d.r)?d.r:[];}catch(_){return[];}}
 
 /* ══ LAYOUT ══ */
 const GL=0.10,GR=0.90,GT=0.08,GB=0.28,PLY_Y=0.75,GRASS_Y=0.82;
-const ZONES=[0.05,0.22,0.50,0.78,0.95];
+const POST_THR=0.036; // fraction of goal width = post hit zone
 
+/* ══ ZONE PICKER (weighted random 5 zones) ══ */
+const ZONES=[0.05,0.22,0.50,0.78,0.95];
 function pickZone(combo,hist){
   const w=[1.0,1.2,1.5,1.2,1.0];
-  if(combo>=4&&hist.length>=2){
-    hist.slice(-4).forEach(z=>{const wi=z==='L'?1:z==='R'?3:2;const b=Math.min(combo*0.18,2.5);
-      w[wi]+=b;if(wi>0)w[wi-1]+=b*0.35;if(wi<4)w[wi+1]+=b*0.35;});
-  }
-  const tot=w.reduce((a,b)=>a+b,0);let r=Math.random()*tot;
-  for(let i=0;i<5;i++){r-=w[i];if(r<=0)return ZONES[i];}return 0.5;
+  if(combo>=4&&hist.length>=2){hist.slice(-4).forEach(z=>{const wi=z==='L'?1:z==='R'?3:2;const b=Math.min(combo*0.18,2.5);w[wi]+=b;if(wi>0)w[wi-1]+=b*0.35;if(wi<4)w[wi+1]+=b*0.35;});}
+  const tot=w.reduce((a,b)=>a+b,0);let r=Math.random()*tot;for(let i=0;i<5;i++){r-=w[i];if(r<=0)return ZONES[i];}return 0.5;
 }
 
+/* ══ FINAL LANDING X (0‒1 = inside goal, outside = wide) ══ */
+function calcFinalXN(type,btxN,curveDir){
+  if(type==='curve') return btxN+0.24*curveDir;          // curves PAST aim point
+  if(type==='knuckleball') return 0.02+Math.random()*0.96; // anywhere inside
+  return btxN;
+}
+
+/* ══ BALL POSITION during flight ══ */
 function getBallPos(p,sx,sy,tx,ty,type,cd,wp){
   const lx=sx+(tx-sx)*p,ly=sy+(ty-sy)*p;
   if(type==='straight')return{x:lx,y:ly};
   const dx=tx-sx,dy=ty-sy,len=Math.hypot(dx,dy)||1;
   const px=-dy/len,py=dx/len,arc=Math.sin(p*Math.PI);
-  if(type==='curve')return{x:lx+px*arc*len*0.24*cd,y:ly+py*arc*len*0.24*cd};
-  const w1=Math.sin(p*Math.PI*5.5+wp)*len*0.11*arc;
-  const w2=Math.cos(p*Math.PI*3.7+wp*1.4)*len*0.07*arc;
+  if(type==='curve')return{x:lx+px*arc*len*0.16*cd,y:ly+py*arc*len*0.16*cd};
+  const w1=Math.sin(p*Math.PI*5.5+wp)*len*0.11*arc,w2=Math.cos(p*Math.PI*3.7+wp*1.4)*len*0.07*arc;
   return{x:lx+px*(w1+w2),y:ly+py*(w1+w2)};
 }
 
 /* ══ AUDIO ══ */
-function sndKick(ac,t){try{const o=ac.createOscillator(),g=ac.createGain();o.connect(g);g.connect(ac.destination);o.type=t==='knuckleball'?'sawtooth':'sine';const f=t==='curve'?260:200,e=t==='knuckleball'?0.18:0.10;o.frequency.setValueAtTime(f,ac.currentTime);o.frequency.exponentialRampToValueAtTime(f*0.4,ac.currentTime+e);g.gain.setValueAtTime(0.28,ac.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+e);o.start(ac.currentTime);o.stop(ac.currentTime+e);}catch(_){}}
+function sndKick(ac,t){try{const o=ac.createOscillator(),g=ac.createGain();o.connect(g);g.connect(ac.destination);o.type=t==='knuckleball'?'sawtooth':'sine';o.frequency.setValueAtTime(t==='curve'?260:200,ac.currentTime);o.frequency.exponentialRampToValueAtTime(70,ac.currentTime+0.11);g.gain.setValueAtTime(0.28,ac.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+0.11);o.start(ac.currentTime);o.stop(ac.currentTime+0.11);}catch(_){}}
 function sndGoal(ac,t){try{const ff=t==='knuckleball'?[440,554,659,880]:t==='curve'?[494,622,740,988]:[523,659,784,1047];ff.forEach((f,i)=>{const o=ac.createOscillator(),g=ac.createGain();o.connect(g);g.connect(ac.destination);o.type='sine';o.frequency.value=f;const tt=ac.currentTime+i*0.055;g.gain.setValueAtTime(0,tt);g.gain.linearRampToValueAtTime(0.12,tt+0.04);g.gain.exponentialRampToValueAtTime(0.001,tt+0.6);o.start(tt);o.stop(tt+0.6);});}catch(_){}}
 function sndRin(ac){try{const o=ac.createOscillator(),g=ac.createGain();o.connect(g);g.connect(ac.destination);o.type='sine';o.frequency.setValueAtTime(880,ac.currentTime);o.frequency.exponentialRampToValueAtTime(440,ac.currentTime+0.18);g.gain.setValueAtTime(0.5,ac.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+2.6);o.start(ac.currentTime);o.stop(ac.currentTime+2.6);}catch(_){}}
+function sndPost(ac){try{
+  const o=ac.createOscillator(),g=ac.createGain();o.connect(g);g.connect(ac.destination);
+  o.type='square';o.frequency.setValueAtTime(680,ac.currentTime);o.frequency.exponentialRampToValueAtTime(220,ac.currentTime+0.18);
+  g.gain.setValueAtTime(0.38,ac.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+0.22);
+  o.start(ac.currentTime);o.stop(ac.currentTime+0.22);
+  const o2=ac.createOscillator(),g2=ac.createGain();o2.connect(g2);g2.connect(ac.destination);
+  o2.type='sine';o2.frequency.value=1100;
+  g2.gain.setValueAtTime(0.12,ac.currentTime+0.02);g2.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+0.5);
+  o2.start(ac.currentTime+0.02);o2.stop(ac.currentTime+0.5);
+}catch(_){}}
+function sndBlast(ac){try{
+  const o=ac.createOscillator(),g=ac.createGain();o.connect(g);g.connect(ac.destination);
+  o.type='sawtooth';o.frequency.setValueAtTime(280,ac.currentTime);o.frequency.exponentialRampToValueAtTime(38,ac.currentTime+0.28);
+  g.gain.setValueAtTime(0.42,ac.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+0.28);
+  o.start(ac.currentTime);o.stop(ac.currentTime+0.28);
+  const o2=ac.createOscillator(),g2=ac.createGain();o2.connect(g2);g2.connect(ac.destination);
+  o2.type='sine';o2.frequency.setValueAtTime(130,ac.currentTime+0.06);o2.frequency.exponentialRampToValueAtTime(900,ac.currentTime+0.55);
+  g2.gain.setValueAtTime(0,ac.currentTime+0.06);g2.gain.linearRampToValueAtTime(0.2,ac.currentTime+0.18);g2.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+0.55);
+  o2.start(ac.currentTime+0.06);o2.stop(ac.currentTime+0.55);
+}catch(_){}}
+function sndWide(ac){try{const o=ac.createOscillator(),g=ac.createGain();o.connect(g);g.connect(ac.destination);o.type='sine';o.frequency.setValueAtTime(320,ac.currentTime);o.frequency.exponentialRampToValueAtTime(80,ac.currentTime+0.28);g.gain.setValueAtTime(0.18,ac.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+0.28);o.start(ac.currentTime);o.stop(ac.currentTime+0.28);}catch(_){}}
 
-/* ══ SPARKLES (replace dark stars) ══ */
-const SPARKS=Array.from({length:45},(_,i)=>({
-  x:(i*137.508)%100/100,y:(i*97.317)%70/100,r:0.8+(i%3)*0.6,a:0.3+(i%4)*0.15
-}));
+/* ══ SPARKLES ══ */
+const SPARKS=Array.from({length:45},(_,i)=>({x:(i*137.508)%100/100,y:(i*97.317)%70/100,r:0.8+(i%3)*0.6,a:0.3+(i%4)*0.15}));
 
-/* ══ DRAW: BRIGHT SKY ══ */
+/* ══ DRAW ══ */
 function dBg(ctx,w,h){
-  const sky=ctx.createLinearGradient(0,0,0,h*GRASS_Y);
-  sky.addColorStop(0,'#0d47a1');sky.addColorStop(0.3,'#1976d2');
-  sky.addColorStop(0.65,'#42a5f5');sky.addColorStop(1,'#90caf9');
-  ctx.fillStyle=sky;ctx.fillRect(0,0,w,h*GRASS_Y);
-  // heavenly glow above goal
-  const hg=ctx.createRadialGradient(w/2,0,0,w/2,h*GT,w*0.7);
-  hg.addColorStop(0,'rgba(255,240,150,0.25)');hg.addColorStop(0.5,'rgba(255,220,80,0.08)');hg.addColorStop(1,'rgba(0,0,0,0)');
-  ctx.fillStyle=hg;ctx.fillRect(0,0,w,h*GRASS_Y);
-  // sparkles
-  for(const s of SPARKS){ctx.beginPath();ctx.arc(s.x*w,s.y*h*0.55,s.r,0,6.2832);ctx.fillStyle=`rgba(255,250,200,${s.a})`;ctx.fill();}
+  const s=ctx.createLinearGradient(0,0,0,h*GRASS_Y);
+  s.addColorStop(0,'#0d47a1');s.addColorStop(0.3,'#1976d2');s.addColorStop(0.65,'#42a5f5');s.addColorStop(1,'#90caf9');
+  ctx.fillStyle=s;ctx.fillRect(0,0,w,h*GRASS_Y);
+  const g=ctx.createRadialGradient(w/2,0,0,w/2,h*GT,w*0.7);
+  g.addColorStop(0,'rgba(255,240,150,0.25)');g.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=g;ctx.fillRect(0,0,w,h*GRASS_Y);
+  for(const k of SPARKS){ctx.beginPath();ctx.arc(k.x*w,k.y*h*0.55,k.r,0,6.2832);ctx.fillStyle=`rgba(255,250,200,${k.a})`;ctx.fill();}
 }
-
-/* ══ DRAW: BRIGHT GRASS ══ */
 function dGrass(ctx,w,h){
-  const gy=h*GRASS_Y;
-  const g=ctx.createLinearGradient(0,gy,0,h);
+  const gy=h*GRASS_Y,g=ctx.createLinearGradient(0,gy,0,h);
   g.addColorStop(0,'#66bb6a');g.addColorStop(0.3,'#4caf50');g.addColorStop(1,'#2e7d32');
   ctx.fillStyle=g;ctx.fillRect(0,gy,w,h-gy);
   ctx.fillStyle='#a5d6a7';ctx.fillRect(0,gy,w,4);
   ctx.fillStyle='#81c784';
   for(let x=0;x<w;x+=7){const bh=4+Math.sin(x*0.28)*2;ctx.beginPath();ctx.moveTo(x,gy);ctx.lineTo(x+3.5,gy-bh);ctx.lineTo(x+7,gy);ctx.fill();}
-  const psy=h*(PLY_Y-0.05);
-  ctx.beginPath();ctx.arc(w/2,psy,3,0,6.2832);ctx.fillStyle='rgba(255,255,255,0.7)';ctx.fill();
-  ctx.beginPath();ctx.arc(w/2,psy,w*0.15,Math.PI*1.22,Math.PI*1.78);
-  ctx.strokeStyle='rgba(255,255,255,0.25)';ctx.lineWidth=1;ctx.stroke();
+  ctx.beginPath();ctx.arc(w/2,h*(PLY_Y-0.05),3,0,6.2832);ctx.fillStyle='rgba(255,255,255,0.55)';ctx.fill();
+  ctx.beginPath();ctx.arc(w/2,h*(PLY_Y-0.05),w*0.15,Math.PI*1.22,Math.PI*1.78);ctx.strokeStyle='rgba(255,255,255,0.15)';ctx.lineWidth=1;ctx.stroke();
 }
-
-/* ══ DRAW: GOAL (white + golden glow) ══ */
 function dGoal(ctx,w,h){
   const x1=w*GL,x2=w*GR,y1=h*GT,y2=h*GB,gw=x2-x1,gh=y2-y1;
-  ctx.fillStyle='rgba(255,255,255,0.07)';ctx.fillRect(x1,y1,gw,gh);
-  ctx.strokeStyle='rgba(255,255,255,0.15)';ctx.lineWidth=0.5;
+  ctx.fillStyle='rgba(255,255,255,0.05)';ctx.fillRect(x1,y1,gw,gh);
+  ctx.strokeStyle='rgba(255,255,255,0.1)';ctx.lineWidth=0.5;
   for(let i=0;i<=10;i++){const x=x1+gw/10*i;ctx.beginPath();ctx.moveTo(x,y1);ctx.lineTo(x,y2);ctx.stroke();}
   for(let i=0;i<=5;i++){const y=y1+gh/5*i;ctx.beginPath();ctx.moveTo(x1,y);ctx.lineTo(x2,y);ctx.stroke();}
-  ctx.save();ctx.shadowColor='rgba(255,220,80,0.6)';ctx.shadowBlur=10;
+  ctx.save();ctx.shadowColor='rgba(255,220,80,0.55)';ctx.shadowBlur=10;
   ctx.strokeStyle='#ffffff';ctx.lineWidth=3;ctx.lineCap='round';
   ctx.beginPath();ctx.moveTo(x1,y2);ctx.lineTo(x1,y1);ctx.lineTo(x2,y1);ctx.lineTo(x2,y2);ctx.stroke();
   ctx.restore();
-  ctx.strokeStyle='rgba(255,255,255,0.5)';ctx.lineWidth=1.5;
-  ctx.beginPath();ctx.moveTo(x1,y2);ctx.lineTo(x2,y2);ctx.stroke();
+  ctx.strokeStyle='rgba(255,255,255,0.4)';ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(x1,y2);ctx.lineTo(x2,y2);ctx.stroke();
+}
+function dGoalFlash(ctx,w,h,alpha){
+  if(alpha<=0)return;
+  ctx.save();ctx.globalAlpha=alpha;
+  ctx.fillStyle='rgba(255,220,80,0.35)';ctx.fillRect(w*GL,h*GT,(w*GR-w*GL),(h*GB-h*GT));
+  ctx.restore();
 }
 
-/* ══ DRAW: BALL ══ */
 function penta(ctx,x,y,r){ctx.beginPath();for(let i=0;i<5;i++){const a=(i*72-90)*Math.PI/180;i===0?ctx.moveTo(x+Math.cos(a)*r,y+Math.sin(a)*r):ctx.lineTo(x+Math.cos(a)*r,y+Math.sin(a)*r);}ctx.closePath();ctx.fill();}
 function dBall(ctx,x,y,r,spin=0){
   ctx.save();ctx.translate(x,y);ctx.rotate(spin);
-  ctx.beginPath();ctx.arc(0,0,r,0,6.2832);ctx.fillStyle='#f5f5f5';ctx.fill();
-  ctx.strokeStyle='#333';ctx.lineWidth=Math.max(0.6,r*0.07);ctx.stroke();
-  if(r>7){ctx.fillStyle='#1a1a1a';penta(ctx,0,0,r*0.32);[0,72,144,216,288].forEach(d=>{const a=(d-90)*Math.PI/180;const px=Math.cos(a)*r*0.6,py=Math.sin(a)*r*0.6;if(Math.hypot(px,py)+r*0.22<r)penta(ctx,px,py,r*0.19);});}
+  ctx.beginPath();ctx.arc(0,0,r,0,6.2832);ctx.fillStyle='#f5f5f5';ctx.fill();ctx.strokeStyle='#333';ctx.lineWidth=Math.max(0.6,r*0.07);ctx.stroke();
+  if(r>7){ctx.fillStyle='#1a1a1a';penta(ctx,0,0,r*0.32);[0,72,144,216,288].forEach(d=>{const a=(d-90)*Math.PI/180,px=Math.cos(a)*r*0.6,py=Math.sin(a)*r*0.6;if(Math.hypot(px,py)+r*0.22<r)penta(ctx,px,py,r*0.19);});}
   ctx.restore();
 }
 function dTrail(ctx,trail,type,br){
@@ -127,7 +133,43 @@ function dTrail(ctx,trail,type,br){
     ctx.beginPath();ctx.arc(t.x,t.y,r,0,6.2832);ctx.fillStyle=type==='curve'?`rgba(255,160,30,${al})`:`rgba(180,80,255,${al})`;ctx.fill();}
 }
 
-/* ══ DRAW: ENMA (chibi Buddhist GK) ══ */
+/* ── Post sparks ── */
+function dPostSparks(ctx,x,y,sparks,alpha){
+  if(alpha<=0)return;
+  const spread=(1-alpha)*34+2;
+  ctx.save();ctx.globalAlpha=alpha;
+  sparks.forEach((s,i)=>{
+    const sx=x+Math.cos(s.a)*spread,sy=y+Math.sin(s.a)*spread;
+    ctx.strokeStyle=i%2===0?'#ffd700':'#ff8c00';ctx.lineWidth=2.4;ctx.lineCap='round';
+    ctx.beginPath();ctx.moveTo(sx,sy);ctx.lineTo(sx+Math.cos(s.a)*13,sy+Math.sin(s.a)*13);ctx.stroke();
+  });
+  ctx.beginPath();ctx.arc(x,y,8*alpha,0,6.2832);ctx.fillStyle=`rgba(255,240,120,${alpha*0.85})`;ctx.fill();
+  ctx.restore();
+}
+
+/* ── Blast stars ── */
+function dBlastParticles(ctx,stars,alpha){
+  if(alpha<=0)return;
+  ctx.save();ctx.globalAlpha=Math.min(1,alpha);
+  for(const s of stars){
+    ctx.save();ctx.translate(s.x,s.y);ctx.rotate(s.rot);ctx.fillStyle=s.color;
+    ctx.beginPath();
+    for(let i=0;i<8;i++){const a=i*Math.PI/4,r=i%2===0?s.r:s.r*0.38;i===0?ctx.moveTo(Math.cos(a)*r,Math.sin(a)*r):ctx.lineTo(Math.cos(a)*r,Math.sin(a)*r);}
+    ctx.closePath();ctx.fill();ctx.restore();
+  }
+  ctx.restore();
+}
+
+/* ── Outcome text ── */
+function dOutcomeText(ctx,w,txt,color,y,alpha){
+  if(alpha<=0)return;
+  ctx.save();ctx.globalAlpha=Math.min(1,alpha);
+  ctx.font=`bold ${w*0.075}px 'Hiragino Mincho ProN',serif`;ctx.textAlign='center';
+  ctx.fillStyle='rgba(0,0,0,0.35)';ctx.fillText(txt,w/2+2,y+2);
+  ctx.fillStyle=color;ctx.fillText(txt,w/2,y);ctx.restore();
+}
+
+/* ── Enma (chibi Buddhist GK) ── */
 function dEnma(ctx,x,y,H,lean,caught){
   ctx.save();ctx.translate(x,y);ctx.rotate(lean*0.25);
   ctx.beginPath();ctx.ellipse(0,H*4.8,H*2.8,H*0.8,0,0,6.2832);ctx.fillStyle='rgba(0,0,0,0.2)';ctx.fill();
@@ -149,7 +191,7 @@ function dEnma(ctx,x,y,H,lean,caught){
   ctx.restore();
 }
 
-/* ══ DRAW: PLAYER (chibi ケンタ with glasses) ══ */
+/* ── Player (chibi ケンタ with glasses) ── */
 function dPlayer(ctx,x,y,H,kicking){
   ctx.save();ctx.translate(x,y);
   ctx.beginPath();ctx.ellipse(0,H*4.2,H*2.2,H*0.6,0,0,6.2832);ctx.fillStyle='rgba(0,0,0,0.18)';ctx.fill();
@@ -161,7 +203,7 @@ function dPlayer(ctx,x,y,H,kicking){
   ctx.fillStyle='rgba(255,255,255,0.75)';ctx.font=`bold ${H*0.9}px sans-serif`;ctx.textAlign='center';ctx.fillText('K',0,H*1.8);
   ctx.beginPath();ctx.arc(0,-H*1.5,H*1.6,0,6.2832);ctx.fillStyle='#f0c88a';ctx.fill();ctx.strokeStyle='#c8975a';ctx.lineWidth=H*0.1;ctx.stroke();
   ctx.fillStyle='#1a0a00';ctx.beginPath();ctx.arc(0,-H*2.8,H*1.4,Math.PI,0);ctx.fill();ctx.fillRect(-H*1.4,-H*2.8,H*2.8,H*0.5);
-  ctx.strokeStyle='#1a1a1a';ctx.lineWidth=H*0.2;ctx.lineCap='square';
+  ctx.strokeStyle='#1a1a1a';ctx.lineWidth=H*0.2;
   ctx.beginPath();ctx.roundRect(-H*1.3,-H*1.82,H*1.0,H*0.75,H*0.2);ctx.stroke();
   ctx.beginPath();ctx.roundRect(H*0.3,-H*1.82,H*1.0,H*0.75,H*0.2);ctx.stroke();
   ctx.beginPath();ctx.moveTo(-H*0.3,-H*1.5);ctx.lineTo(H*0.3,-H*1.5);ctx.stroke();
@@ -178,36 +220,35 @@ function dReticle(ctx,x,y,pulse){
   ctx.strokeStyle=`rgba(255,200,0,${0.5+pulse*0.2})`;ctx.lineWidth=1.2;
   [0,90,180,270].forEach(d=>{const a=d*Math.PI/180;ctx.beginPath();ctx.moveTo(x+Math.cos(a)*(r+3),y+Math.sin(a)*(r+3));ctx.lineTo(x+Math.cos(a)*(r+9),y+Math.sin(a)*(r+9));ctx.stroke();});
 }
-
-function dCharge(ctx,x,y,br,ms,fr){
+function dCharge(ctx,x,y,br,ms,fr,retDir){
   const isK=ms>=450,isC=ms>=150&&!isK;
   const col=isK?'#b050ff':isC?'#ff8c00':'rgba(255,255,255,0.9)';
   const lbl=isK?'ブレ玉':isC?'カーブ':'ストレート';
   if(isK){const fl=(Math.sin(fr*0.5)+1)*0.15;ctx.beginPath();ctx.arc(x,y,br*3.5,0,6.2832);ctx.fillStyle=`rgba(180,80,255,${0.15+fl})`;ctx.fill();}
-  else if(isC){ctx.beginPath();ctx.arc(x,y,br*2.5,0,6.2832);ctx.fillStyle='rgba(255,140,0,0.15)';ctx.fill();}
+  else if(isC){ctx.beginPath();ctx.arc(x,y,br*2.5,0,6.2832);ctx.fillStyle='rgba(255,140,0,0.13)';ctx.fill();}
   const arc=Math.min(ms/600,1)*Math.PI*2;
   ctx.strokeStyle=col;ctx.lineWidth=2.5;ctx.lineCap='round';
   ctx.beginPath();ctx.arc(x,y,br+5,-Math.PI/2,-Math.PI/2+arc);ctx.stroke();
-  ctx.font=`bold ${Math.min(br*1.2,15)}px sans-serif`;ctx.textAlign='center';
-  ctx.fillStyle=col;ctx.fillText(lbl,x,y-br-10);
+  ctx.font=`bold ${Math.min(br*1.2,15)}px sans-serif`;ctx.textAlign='center';ctx.fillStyle=col;ctx.fillText(lbl,x,y-br-10);
+  // curve direction arrow
+  if(isC){
+    const ax=x+retDir*26,ay=y;ctx.strokeStyle=col;ctx.lineWidth=2;ctx.lineCap='round';
+    ctx.beginPath();ctx.moveTo(x+retDir*12,ay);ctx.lineTo(ax,ay);ctx.lineTo(ax-retDir*6,ay-6);ctx.moveTo(ax,ay);ctx.lineTo(ax-retDir*6,ay+6);ctx.stroke();
+  }
 }
-
 function dDiveBanner(ctx,w,h,zone,alpha){
   if(alpha<=0)return;
   const lbl=zone<0.2?'← 左端':zone<0.38?'← 左':zone>0.8?'右端 →':zone>0.62?'右 →':'ど真ん中';
-  ctx.save();ctx.globalAlpha=alpha;
-  ctx.font=`bold ${h*0.026}px sans-serif`;ctx.textAlign='center';
-  // shadow
+  ctx.save();ctx.globalAlpha=alpha;ctx.font=`bold ${h*0.026}px sans-serif`;ctx.textAlign='center';
   ctx.fillStyle='rgba(0,0,0,0.4)';ctx.fillText(`閻魔: ${lbl}へ飛んだ！`,w/2+1,h*0.38+1);
   ctx.fillStyle='#ffeb3b';ctx.fillText(`閻魔: ${lbl}へ飛んだ！`,w/2,h*0.38);
   ctx.restore();
 }
 
-/* ══ MAIN APP ══ */
+/* ══ APP ══ */
 function App(){
   const cvs=useRef(null),gs=useRef(null),raf=useRef(null),ac=useRef(null);
   const touchT=useRef(null),didTouch=useRef(false);
-
   const [phase,setPhase]=useState('start');
   const [score,setScore]=useState(0);
   const [localRank,setLocalRank]=useState(()=>{try{return JSON.parse(localStorage.getItem('jpk_rank')||'[]');}catch{return[];}});
@@ -224,124 +265,243 @@ function App(){
     const r=()=>{c.width=window.innerWidth;c.height=window.innerHeight;setPortrait(window.innerHeight>=window.innerWidth*1.1);};
     r();window.addEventListener('resize',r);return()=>window.removeEventListener('resize',r);
   },[]);
-
-  // GAS: fetch global ranking on start
-  useEffect(()=>{
-    if(phase==='start'&&GAS_URL){gasRead().then(r=>{if(r.length)setGlobalRank(r);});}
-  },[phase]);
-
-  // GAS: submit score + refresh ranking on game over
+  useEffect(()=>{if(phase==='start'&&GAS_URL)gasRead().then(r=>{if(r.length)setGlobalRank(r);});},[phase]);
   useEffect(()=>{
     if(phase!=='gameover')return;
-    const finalScore=gs.current?.score??score;
-    if(GAS_URL&&playerName){
-      setGasLoading(true);
-      gasWrite(playerName,finalScore);
-      setTimeout(()=>{
-        gasRead().then(r=>{setGlobalRank(r);setGasLoading(false);}).catch(()=>setGasLoading(false));
-      },1500); // 1.5秒待ってから取得（書き込み反映待ち）
-    }
+    const s=gs.current?.score??score;
+    if(GAS_URL&&playerName){setGasLoading(true);gasWrite(playerName,s);
+      setTimeout(()=>gasRead().then(r=>{setGlobalRank(r);setGasLoading(false);}).catch(()=>setGasLoading(false)),1500);}
   },[phase]);
 
   const saveLocal=useCallback((s)=>{
-    try{const r=[...JSON.parse(localStorage.getItem('jpk_rank')||'[]'),{name:playerName||'?',score:s}]
-      .sort((a,b)=>b.score-a.score).slice(0,5);
+    try{const r=[...JSON.parse(localStorage.getItem('jpk_rank')||'[]'),{name:playerName||'?',score:s}].sort((a,b)=>b.score-a.score).slice(0,5);
       localStorage.setItem('jpk_rank',JSON.stringify(r));setLocalRank(r);}catch(_){}
   },[playerName]);
 
   const doStart=useCallback(()=>{
     if(!ac.current)ac.current=new(window.AudioContext||window.webkitAudioContext)();
-    const c=cvs.current;
-    gs.current={gp:'idle',frame:0,retX:0.5,retDir:1,retSpd:0.007,retPulse:0,enmaXN:0.5,enmaTgtN:0.5,lean:0,enmaCaught:false,bx:0,by:0,bsx:0,bsy:0,btxN:0,btypx:0,bprog:0,shotType:'straight',curveDir:1,wobblePhase:0,trail:[],diveAlpha:0,diveZone:0.5,score:0,combo:0,hist:[],charging:false,chargeStart:0,celebY:0,celebA:0,celebTxt:'',celebColor:'#d4af37',saveTimer:0};
+    gs.current={gp:'idle',frame:0,retX:0.5,retDir:1,retSpd:0.007,retPulse:0,
+      enmaXN:0.5,enmaTgtN:0.5,lean:0,enmaCaught:false,
+      bx:0,by:0,bsx:0,bsy:0,btxN:0,finalXN:0,btypx:0,bprog:0,spin:0,
+      bvx:0,bvy:0,shotType:'straight',curveDir:1,wobblePhase:0,trail:[],
+      diveAlpha:0,diveZone:0.5,goalFlash:0,
+      postSparks:[],postSparkX:0,postSparkY:0,postSparkAlpha:0,
+      blastStars:[],blastAlpha:0,blastX:0,blastY:0,blastVx:0,blastVy:0,blastTimer:0,
+      outcomeTxt:'',outcomeColor:'#d4af37',outcomeY:0,outcomeA:0,
+      score:0,combo:0,hist:[],charging:false,chargeStart:0,
+      saveTimer:0,postTimer:0,wideTimer:0};
     setScore(0);setGray(false);setPhase('playing');
   },[]);
-
-  const handleStart=useCallback(()=>{
-    if(!playerName){setNameModal(true);}else{doStart();}
-  },[playerName,doStart]);
-
-  const confirmName=useCallback(()=>{
-    const n=nameInput.trim().slice(0,8);
-    if(!n)return;
-    localStorage.setItem('jpk_name',n);setPlayerName(n);setNameInput('');setNameModal(false);doStart();
-  },[nameInput,doStart]);
+  const handleStart=useCallback(()=>{if(!playerName){setNameModal(true);}else{doStart();}},[playerName,doStart]);
+  const confirmName=useCallback(()=>{const n=nameInput.trim().slice(0,8);if(!n)return;localStorage.setItem('jpk_name',n);setPlayerName(n);setNameInput('');setNameModal(false);doStart();},[nameInput,doStart]);
 
   /* ── GAME LOOP ── */
   useEffect(()=>{
     if(phase!=='playing')return;
     const c=cvs.current,ctx=c.getContext('2d');
-
+    function triggerGameOver(){
+      const g=gs.current;if(!g)return;
+      setGray(true);setPhase('gameover');saveLocal(g.score);
+      if(ac.current){if(ac.current.state==='suspended')ac.current.resume();sndRin(ac.current);}
+    }
     function loop(){
       const g=gs.current;if(!g)return;
       const w=c.width,h=c.height;g.frame++;
       const gx1=w*GL,gx2=w*GR,gw=gx2-gx1,gty=h*GT,gby=h*GB,goalH=gby-gty;
       const enmaH=goalH*0.094,playerH=h*0.012;
       const enmaY=gty+goalH*0.55,enmaXpx=gx1+g.enmaXN*gw;
-      const baseR=gw*(0.08+g.combo*0.005);
-      const enmaReach=g.shotType==='knuckleball'?baseR*0.72:baseR;
+      const enmaReachN=0.08+g.combo*0.005;
+      const ballY=gty+goalH*0.35; // ball target height in goal
 
+      /* ── IDLE ── */
       if(g.gp==='idle'){
         g.retX+=g.retDir*g.retSpd;
         if(g.retX>1){g.retX=1;g.retDir=-1;}if(g.retX<0){g.retX=0;g.retDir=1;}
         g.retPulse=(Math.sin(g.frame*0.11)+1)/2;
         g.enmaXN+=(0.5-g.enmaXN)*0.03;
         if(g.diveAlpha>0)g.diveAlpha-=0.018;
+        if(g.goalFlash>0)g.goalFlash-=0.06;
       }
 
+      /* ── SHOOTING ── */
       if(g.gp==='shooting'){
-        g.bprog+=0.038;g.enmaXN+=(g.enmaTgtN-g.enmaXN)*0.14;
-        g.lean=g.enmaTgtN>0.5?1:-1;
-        const tx=gx1+g.btxN*gw;
-        const pos=getBallPos(g.bprog,g.bsx,g.bsy,tx,g.btypx,g.shotType,g.curveDir,g.wobblePhase);
+        g.bprog+=0.038;
+        g.enmaXN+=(g.enmaTgtN-g.enmaXN)*0.14;g.lean=g.enmaTgtN>0.5?1:-1;
+        const ftx=gx1+g.finalXN*gw;
+        const pos=getBallPos(g.bprog,g.bsx,g.bsy,ftx,ballY,g.shotType,g.curveDir,g.wobblePhase);
         g.bx=pos.x;g.by=pos.y;
+        g.spin=g.shotType==='curve'?g.bprog*Math.PI*8*g.curveDir:g.shotType==='knuckleball'?g.frame*0.3:0;
         if(g.shotType!=='straight'){g.trail.push({x:g.bx,y:g.by});if(g.trail.length>12)g.trail.shift();}
+
         if(g.bprog>=1){
-          const ef=gx1+g.enmaXN*gw;
-          if(Math.abs(tx-ef)<enmaReach){
-            g.gp='save_anim';g.enmaCaught=true;g.saveTimer=48;
-          } else {
+          // ── RESOLVE OUTCOME ──
+          g.diveAlpha=1;g.diveZone=g.enmaTgtN;g.trail=[];
+          g.bx=ftx;g.by=ballY;
+
+          if(g.finalXN<0||g.finalXN>1){
+            // WIDE
+            g.gp='wide_anim';g.wideTimer=42;
+            g.bvx=g.finalXN<0?-5:5;g.bvy=-1.5;
+            const nearMiss=Math.abs(g.finalXN)<0.1||Math.abs(g.finalXN-1)<0.1;
+            g.outcomeTxt=nearMiss?'惜しい！外れ！':'大外れ！';g.outcomeColor='#ff5252';
+            g.outcomeY=gty+goalH*0.45;g.outcomeA=1;
+            if(ac.current){if(ac.current.state==='suspended')ac.current.resume();sndWide(ac.current);}
+
+          }else if(g.finalXN<POST_THR||g.finalXN>1-POST_THR){
+            // POST HIT
+            g.gp='post_anim';g.postTimer=58;
+            const isLeft=g.finalXN<POST_THR;
+            g.postSparkX=isLeft?gx1:gx2;g.postSparkY=ballY;
+            g.postSparks=Array.from({length:11},(_,i)=>({a:(i/11)*Math.PI*2+(Math.random()-0.5)*0.3}));
+            g.postSparkAlpha=1;
+            g.bx=g.postSparkX;g.by=g.postSparkY;
+            g.bvx=isLeft?5:-5;g.bvy=-10;
+            g.outcomeTxt='ポスト！';g.outcomeColor='#e0e0e0';
+            g.outcomeY=gty-goalH*0.05;g.outcomeA=1;
+            if(ac.current){if(ac.current.state==='suspended')ac.current.resume();sndPost(ac.current);}
+
+          }else if(Math.abs(g.finalXN-g.enmaXN)<enmaReachN){
+            // SAVE
+            g.gp='save_anim';g.saveTimer=52;g.enmaCaught=true;
+
+          }else{
+            // GOAL
             const bonus={straight:1,curve:2,knuckleball:3};
-            g.score+=bonus[g.shotType];g.combo++;g.gp='goal_anim';g.trail=[];
+            g.score+=bonus[g.shotType];g.combo++;
             g.retSpd=Math.min(0.007+g.combo*0.0014,0.025);
-            const msgs={straight:['成仏！','往生！','彼岸へ！','解脱！'],curve:['カーブで成仏！','曲げて往生！','お見事！'],knuckleball:['ブレ玉！！','閻魔もびっくり！','魔球で成仏！']};
-            const m=msgs[g.shotType];g.celebTxt=m[Math.floor(Math.random()*m.length)];
-            g.celebColor=g.shotType==='knuckleball'?'#b050ff':g.shotType==='curve'?'#ff8c00':'#d4af37';
-            g.celebY=h*0.50;g.celebA=1;
-            setScore(g.score);if(ac.current){if(ac.current.state==='suspended')ac.current.resume();sndGoal(ac.current,g.shotType);}
+            setScore(g.score);
+            if(ac.current){if(ac.current.state==='suspended')ac.current.resume();sndGoal(ac.current,g.shotType);}
+            g.goalFlash=1;
+
+            const msgs={straight:['成仏！','往生！','彼岸へ！','解脱！'],curve:['カーブで成仏！','曲げて往生！'],knuckleball:['ブレ玉！！','閻魔もびっくり！','魔球！']};
+
+            if(Math.random()<0.08){
+              // BLAST Enma!
+              g.gp='blast_anim';g.blastTimer=72;
+              g.outcomeTxt='閻魔を吹き飛ばした！！';g.outcomeColor='#ffd700';
+              g.blastX=enmaXpx;g.blastY=enmaY;
+              g.blastVx=(Math.random()-0.5)*14;g.blastVy=-17;
+              g.blastStars=Array.from({length:14},(_,i)=>({
+                x:enmaXpx+(Math.random()-0.5)*50,y:enmaY+(Math.random()-0.5)*50,
+                r:7+Math.random()*10,rot:Math.random()*Math.PI*2,
+                color:['#ffd700','#ff6600','#ff3399','#00ffcc','#fff'][i%5],
+                vx:(Math.random()-0.5)*10,vy:-6-Math.random()*8,gravity:0.38
+              }));
+              g.blastAlpha=1;
+              if(ac.current){if(ac.current.state==='suspended')ac.current.resume();sndBlast(ac.current);}
+            }else{
+              g.gp='goal_anim';
+              const m=msgs[g.shotType];
+              g.outcomeTxt=m[Math.floor(Math.random()*m.length)];
+              g.outcomeColor=g.shotType==='knuckleball'?'#b050ff':g.shotType==='curve'?'#ff8c00':'#d4af37';
+            }
+            g.outcomeY=gty+goalH*0.28;g.outcomeA=1;
           }
-          g.diveAlpha=1;g.diveZone=g.enmaTgtN;
         }
       }
-      if(g.gp==='goal_anim'){g.celebY-=2;g.celebA-=0.022;if(g.diveAlpha>0)g.diveAlpha-=0.015;if(g.celebA<=0){g.gp='idle';g.enmaCaught=false;g.lean=0;g.enmaTgtN=0.5;g.trail=[];}}
-      if(g.gp==='save_anim'){if(g.diveAlpha>0)g.diveAlpha-=0.015;g.saveTimer--;
-        if(g.saveTimer<=0){setScore(g.score);saveLocal(g.score);setGray(true);setPhase('gameover');if(ac.current){if(ac.current.state==='suspended')ac.current.resume();sndRin(ac.current);}return;}}
 
-      /* DRAW */
-      ctx.clearRect(0,0,w,h);dBg(ctx,w,h);dGoal(ctx,w,h);dGrass(ctx,w,h);
-      dEnma(ctx,enmaXpx,enmaY,enmaH,g.lean,g.enmaCaught);
-      if(g.trail.length>1){const br2=Math.max(5,10-g.combo*0.3);dTrail(ctx,g.trail,g.shotType,br2);}
-      if(g.gp==='shooting'&&g.bprog<1){
-        const br=Math.max(6,12-g.combo*0.35),spin=g.shotType==='curve'?g.bprog*Math.PI*8*g.curveDir:0;
-        if(g.shotType==='knuckleball'){const fl=(Math.sin(g.frame*0.7)+1)*0.25;ctx.beginPath();ctx.arc(g.bx,g.by,br*2.2,0,6.2832);ctx.fillStyle=`rgba(180,80,255,${fl})`;ctx.fill();}
-        if(g.shotType==='curve'){ctx.save();ctx.translate(g.bx,g.by);ctx.rotate(spin*0.5);ctx.strokeStyle='rgba(255,140,0,0.5)';ctx.lineWidth=1.5;ctx.beginPath();ctx.arc(0,0,br+3,0,Math.PI*1.5);ctx.stroke();ctx.restore();}
-        dBall(ctx,g.bx,g.by,br,spin);
+      /* ── GOAL ANIM ── */
+      if(g.gp==='goal_anim'){
+        g.outcomeY-=1.8;g.outcomeA-=0.02;if(g.goalFlash>0)g.goalFlash-=0.055;
+        if(g.diveAlpha>0)g.diveAlpha-=0.018;
+        if(g.outcomeA<=0){g.gp='idle';g.enmaCaught=false;g.lean=0;g.enmaTgtN=0.5;}
       }
-      if(g.gp==='save_anim')dBall(ctx,gx1+g.btxN*gw,g.btypx,Math.max(6,12-g.combo*0.35));
-      dPlayer(ctx,w/2,h*PLY_Y,playerH,(g.gp==='shooting'&&g.bprog<0.28));
-      if(g.gp==='idle'&&g.charging){const ms=Date.now()-g.chargeStart,bly=h*PLY_Y-playerH*4.5,br=h*0.018;dBall(ctx,w/2,bly,br,0);dCharge(ctx,w/2,bly,br,ms,g.frame);}
-      if(g.gp==='idle'||g.gp==='goal_anim'){const rx=gx1+g.retX*gw,ry=gty+goalH*0.35;dReticle(ctx,rx,ry,g.retPulse);}
-      dDiveBanner(ctx,w,h,g.diveZone,g.diveAlpha||0);
-      if(g.gp==='goal_anim'&&g.celebA>0){ctx.save();ctx.globalAlpha=Math.min(g.celebA,1);ctx.font=`bold ${h*0.06}px 'Hiragino Mincho ProN',serif`;ctx.textAlign='center';ctx.fillStyle=g.celebColor;ctx.fillText(g.celebTxt,w/2,g.celebY);ctx.restore();}
 
-      // HUD — dark text on bright sky
+      /* ── BLAST ANIM ── */
+      if(g.gp==='blast_anim'){
+        g.blastTimer--;
+        g.blastX+=g.blastVx;g.blastY+=g.blastVy;g.blastVy+=0.52;
+        g.blastStars.forEach(s=>{s.x+=s.vx;s.y+=s.vy;s.vy+=s.gravity;s.rot+=0.12;});
+        g.blastAlpha=Math.min(1,g.blastTimer/15);
+        g.outcomeY-=1.4;g.outcomeA-=0.013;if(g.goalFlash>0)g.goalFlash-=0.04;
+        if(g.diveAlpha>0)g.diveAlpha-=0.014;
+        if(g.blastTimer<=0){g.gp='idle';g.enmaCaught=false;g.lean=0;g.enmaTgtN=0.5;g.blastAlpha=0;g.outcomeA=0;}
+      }
+
+      /* ── POST ANIM ── */
+      if(g.gp==='post_anim'){
+        g.postTimer--;
+        g.bvy+=0.38;g.bx+=g.bvx;g.by+=g.bvy;
+        g.postSparkAlpha-=0.022;
+        g.outcomeY-=0.7;g.outcomeA-=0.017;if(g.diveAlpha>0)g.diveAlpha-=0.018;
+        if(g.postTimer<=0)triggerGameOver();
+      }
+
+      /* ── WIDE ANIM ── */
+      if(g.gp==='wide_anim'){
+        g.wideTimer--;
+        g.bx+=g.bvx;g.by+=g.bvy;g.bvy+=0.22;
+        g.outcomeY-=1;g.outcomeA-=0.025;if(g.diveAlpha>0)g.diveAlpha-=0.018;
+        if(g.wideTimer<=0)triggerGameOver();
+      }
+
+      /* ── SAVE ANIM ── */
+      if(g.gp==='save_anim'){
+        g.saveTimer--;if(g.diveAlpha>0)g.diveAlpha-=0.014;
+        if(g.saveTimer<=0)triggerGameOver();
+      }
+
+      /* ── DRAW ── */
+      ctx.clearRect(0,0,w,h);dBg(ctx,w,h);dGoal(ctx,w,h);
+      if(g.goalFlash>0)dGoalFlash(ctx,w,h,g.goalFlash);
+      dGrass(ctx,w,h);
+
+      // Post sparks
+      if(g.postSparkAlpha>0)dPostSparks(ctx,g.postSparkX,g.postSparkY,g.postSparks,g.postSparkAlpha);
+
+      // Enma
+      if(g.gp==='blast_anim'){
+        dEnma(ctx,g.blastX,g.blastY,enmaH,g.blastVx>0?4:-4,false);
+        dBlastParticles(ctx,g.blastStars,g.blastAlpha);
+      }else{
+        dEnma(ctx,enmaXpx,enmaY,enmaH,g.lean,g.enmaCaught);
+      }
+
+      // Trail
+      if(g.trail.length>1)dTrail(ctx,g.trail,g.shotType,Math.max(5,10-g.combo*0.3));
+
+      // Ball
+      const showBall=['shooting','post_anim','wide_anim','save_anim'].includes(g.gp);
+      if(showBall){
+        const br=Math.max(6,12-g.combo*0.35);
+        if(g.gp==='shooting'&&g.bprog<1){
+          if(g.shotType==='knuckleball'){const fl=(Math.sin(g.frame*0.7)+1)*0.25;ctx.beginPath();ctx.arc(g.bx,g.by,br*2.2,0,6.2832);ctx.fillStyle=`rgba(180,80,255,${fl})`;ctx.fill();}
+          if(g.shotType==='curve'){ctx.save();ctx.translate(g.bx,g.by);ctx.rotate(g.spin*0.5);ctx.strokeStyle='rgba(255,140,0,0.5)';ctx.lineWidth=1.5;ctx.beginPath();ctx.arc(0,0,br+3,0,Math.PI*1.5);ctx.stroke();ctx.restore();}
+        }
+        dBall(ctx,g.bx,g.by,br,g.spin||0);
+      }
+
+      // Player
+      dPlayer(ctx,w/2,h*PLY_Y,playerH,(g.gp==='shooting'&&g.bprog<0.28));
+
+      // Charge indicator
+      if(g.gp==='idle'&&g.charging){
+        const ms=Date.now()-g.chargeStart,bly=h*PLY_Y-playerH*4.5,br=h*0.018;
+        dBall(ctx,w/2,bly,br,0);dCharge(ctx,w/2,bly,br,ms,g.frame,g.retDir);
+      }
+
+      // Reticle (aim position)
+      if(g.gp==='idle'||g.gp==='goal_anim'||g.gp==='blast_anim'){
+        dReticle(ctx,gx1+g.retX*gw,gty+goalH*0.35,g.retPulse);
+      }
+
+      // Dive banner
+      dDiveBanner(ctx,w,h,g.diveZone,g.diveAlpha||0);
+
+      // Outcome text
+      if(g.outcomeA>0)dOutcomeText(ctx,w,g.outcomeTxt,g.outcomeColor,g.outcomeY,g.outcomeA);
+
+      // HUD
       ctx.font=`bold ${h*0.03}px sans-serif`;ctx.textAlign='left';
-      ctx.fillStyle='rgba(0,0,0,0.3)';ctx.fillText(`${g.score}徳`,17,h*0.044);
-      ctx.fillStyle='#0d47a1';ctx.fillText(`${g.score}徳`,16,h*0.043);
-      if(playerName){ctx.font=`${h*0.018}px sans-serif`;ctx.fillStyle='rgba(13,71,161,0.7)';ctx.fillText(playerName,16,h*0.068);}
+      ctx.fillStyle='rgba(0,0,0,0.28)';ctx.fillText(`${g.score}徳`,17,h*0.045);
+      ctx.fillStyle='#0d47a1';ctx.fillText(`${g.score}徳`,16,h*0.044);
+      if(playerName){ctx.font=`${h*0.018}px sans-serif`;ctx.fillStyle='rgba(13,71,161,0.65)';ctx.fillText(playerName,16,h*0.068);}
       if(g.combo>=3){const fs=Math.min(h*0.022+g.combo*0.5,h*0.042);ctx.font=`bold ${fs}px sans-serif`;ctx.textAlign='center';ctx.fillStyle='#e65100';ctx.fillText(`COMBO ×${g.combo}`,w/2,h*0.088);}
-      if(g.gp==='idle'&&!g.charging){ctx.font=`${h*0.013}px sans-serif`;ctx.textAlign='center';ctx.fillStyle='rgba(13,71,161,0.55)';ctx.fillText('タップ:ストレート  長押し:カーブ/ブレ玉',w/2,h*0.935);}
-      if(g.gp==='idle'){ctx.font=`${h*0.012}px sans-serif`;ctx.textAlign='right';ctx.fillStyle='rgba(13,71,161,0.45)';ctx.fillText('ストレート+1 カーブ+2 ブレ玉+3',w-10,h*0.043);}
-      if(g.combo>=8&&g.gp==='idle'){ctx.font=`${h*0.014}px sans-serif`;ctx.textAlign='center';ctx.fillStyle='rgba(176,0,32,0.65)';ctx.fillText('閻魔、読んでいる…',w/2,h*0.91);}
+      if(g.gp==='idle'&&!g.charging){
+        ctx.font=`${h*0.013}px sans-serif`;ctx.textAlign='center';ctx.fillStyle='rgba(13,71,161,0.5)';ctx.fillText('タップ:ストレート  長押し:カーブ/ブレ玉',w/2,h*0.935);
+        if(g.combo>=8){ctx.fillStyle='rgba(176,0,32,0.6)';ctx.fillText('閻魔、読んでいる…',w/2,h*0.91);}
+      }
+      if(g.gp==='idle'){ctx.font=`${h*0.012}px sans-serif`;ctx.textAlign='right';ctx.fillStyle='rgba(13,71,161,0.4)';ctx.fillText('ストレート+1  カーブ+2  ブレ玉+3',w-10,h*0.044);}
 
       raf.current=requestAnimationFrame(loop);
     }
@@ -349,14 +509,15 @@ function App(){
     return()=>{if(raf.current)cancelAnimationFrame(raf.current);};
   },[phase,saveLocal,playerName]);
 
-  /* Start screen draw */
+  /* Start screen */
   useEffect(()=>{
     if(phase!=='start')return;
     const c=cvs.current;if(!c)return;
     requestAnimationFrame(()=>{
       const ctx=c.getContext('2d'),w=c.width,h=c.height;
       ctx.clearRect(0,0,w,h);dBg(ctx,w,h);dGoal(ctx,w,h);dGrass(ctx,w,h);
-      const goalH=h*(GB-GT);dEnma(ctx,w/2,h*GT+goalH*0.55,goalH*0.094,0,false);
+      const goalH=h*(GB-GT);
+      dEnma(ctx,w/2,h*GT+goalH*0.55,goalH*0.094,0,false);
       dPlayer(ctx,w/2,h*PLY_Y,h*0.012,false);dBall(ctx,w/2,h*(PLY_Y-0.06),h*0.014,0);
     });
   },[phase]);
@@ -364,35 +525,33 @@ function App(){
   /* Touch handlers */
   const fireShot=useCallback((type)=>{
     const g=gs.current;if(!g||g.gp!=='idle')return;
-    const c=cvs.current,w=c.width,h=c.height,gx1=w*GL,gw=(w*GR-gx1);
+    const c=cvs.current,w=c.width;
     const zone=g.retX<0.38?'L':g.retX>0.62?'R':'C';
     g.hist=[...g.hist,zone].slice(-5);
-    g.bsx=w/2;g.bsy=h*PLY_Y;g.btxN=g.retX;g.btypx=h*GT+(h*GB-h*GT)*0.35;
-    g.bprog=0;g.bx=g.bsx;g.by=g.bsy;g.shotType=type;g.curveDir=g.retDir;
-    g.wobblePhase=Math.random()*Math.PI*2;g.trail=[];
-    g.enmaTgtN=pickZone(g.combo,g.hist);g.lean=g.enmaTgtN>0.5?1:-1;g.charging=false;g.gp='shooting';
+    g.bsx=w/2;g.bsy=cvs.current.height*PLY_Y;
+    g.btxN=g.retX;
+    g.finalXN=calcFinalXN(type,g.retX,g.retDir);
+    g.btypx=cvs.current.height*GT+(cvs.current.height*GB-cvs.current.height*GT)*0.35;
+    g.bprog=0;g.bx=g.bsx;g.by=g.bsy;g.spin=0;g.trail=[];
+    g.shotType=type;g.curveDir=g.retDir;g.wobblePhase=Math.random()*Math.PI*2;
+    g.enmaTgtN=pickZone(g.combo,g.hist);
+    g.lean=g.enmaTgtN>0.5?1:-1;g.charging=false;g.gp='shooting';
     if(ac.current){if(ac.current.state==='suspended')ac.current.resume();sndKick(ac.current,type);}
   },[]);
   const onTouchStart=useCallback((e)=>{e.preventDefault();const g=gs.current;if(!g||g.gp!=='idle')return;didTouch.current=true;touchT.current=Date.now();g.charging=true;g.chargeStart=Date.now();},[]);
   const onTouchEnd=useCallback((e)=>{e.preventDefault();const g=gs.current;if(!g)return;if(!touchT.current){if(g)g.charging=false;return;}const held=Date.now()-touchT.current;touchT.current=null;const type=held>=450?'knuckleball':held>=150?'curve':'straight';fireShot(type);setTimeout(()=>{didTouch.current=false;},400);},[fireShot]);
-  const onClick=useCallback((e)=>{if(didTouch.current)return;fireShot('straight');},[fireShot]);
+  const onClick=useCallback(()=>{if(didTouch.current)return;fireShot('straight');},[fireShot]);
 
   /* ── RENDER ── */
-  const RankRow=({r,i,gold})=>(
-    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',
-      padding:'5px 12px',borderRadius:8,marginBottom:2,
-      background:i===0?'rgba(212,175,55,0.12)':'transparent'}}>
-      <span style={{color:['#f9a825','#90a4ae','#a1887f','#78909c','#78909c'][i]||'#78909c',fontWeight:700,fontSize:13}}>{i+1}</span>
+  const RankRow=({r,i})=>(
+    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'5px 12px',borderRadius:8,marginBottom:2,background:i===0?'rgba(212,175,55,0.12)':'transparent'}}>
+      <span style={{color:['#f9a825','#90a4ae','#a1887f','#78909c','#78909c'][i]||'#78909c',fontWeight:700,fontSize:13,width:22}}>{i+1}</span>
       <span style={{color:'#1a237e',fontSize:13,flex:1,marginLeft:8,textAlign:'left'}}>{r.name||r}</span>
-      <span style={{color:i===0?'#e65100':'#1565c0',fontSize:13,fontWeight:600}}>{(r.score||r)}徳</span>
+      <span style={{color:i===0?'#e65100':'#1565c0',fontSize:13,fontWeight:600}}>{r.score||r}徳</span>
     </div>
   );
-
-  // ── Panel styles (bright white/blue) ──
-  const overlay={position:'absolute',inset:0,display:'flex',alignItems:'center',justifyContent:'center',overflowY:'auto'};
-  const panel={background:'rgba(255,255,255,0.97)',border:'1.5px solid rgba(25,118,210,0.25)',borderRadius:20,
-    padding:'24px 20px',textAlign:'center',width:'88%',maxWidth:340,
-    display:'flex',flexDirection:'column',alignItems:'center'};
+  const OV={position:'absolute',inset:0,display:'flex',alignItems:'center',justifyContent:'center',overflowY:'auto'};
+  const PAN={background:'rgba(255,255,255,0.97)',border:'1.5px solid rgba(25,118,210,0.25)',borderRadius:20,padding:'24px 20px',textAlign:'center',width:'88%',maxWidth:340,display:'flex',flexDirection:'column',alignItems:'center'};
 
   return(
     <div style={{position:'relative',width:'100%',height:'100%'}}>
@@ -400,60 +559,46 @@ function App(){
         onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} onClick={onClick}/>
 
       {!portrait&&phase==='playing'&&(
-        <div style={{...overlay,background:'rgba(13,71,161,0.88)',flexDirection:'column',gap:12}}>
-          <div style={{fontSize:44,marginBottom:4}}>📱</div>
+        <div style={{...OV,background:'rgba(13,71,161,0.9)',flexDirection:'column',gap:12}}>
+          <div style={{fontSize:42}}>📱</div>
           <div style={{fontSize:18,color:'#fff',fontWeight:700}}>縦画面でプレイ</div>
           <div style={{fontSize:13,color:'#bbdefb'}}>スマホを縦向きにしてください</div>
         </div>
       )}
 
-      {/* ── START ── */}
       {phase==='start'&&(
-        <div style={{...overlay,background:'rgba(13,71,161,0.6)',paddingTop:20,paddingBottom:20}}>
-          <div style={panel}>
+        <div style={{...OV,background:'rgba(13,71,161,0.6)',paddingTop:20,paddingBottom:20}}>
+          <div style={PAN}>
             <div style={{fontSize:11,color:'#1976d2',letterSpacing:3,marginBottom:6}}>スマホ専用ミニゲーム</div>
             <div style={{fontSize:28,fontWeight:900,color:'#d4af37',letterSpacing:4,fontFamily:'Hiragino Mincho ProN,serif',lineHeight:1.1,marginBottom:4}}>成仏PK</div>
             <div style={{fontSize:12,color:'#5c6bc0',letterSpacing:2,marginBottom:14}}>彼岸への一撃</div>
-            <div style={{fontSize:11,color:'#555',marginBottom:16,lineHeight:1.9,background:'#e8f0fe',borderRadius:10,padding:'10px 12px',width:'100%',textAlign:'left'}}>
-              <span style={{color:'#333'}}>● タップ</span> ストレート <span style={{color:'#d4af37',fontWeight:600}}>+1徳</span><br/>
-              <span style={{color:'#e65100'}}>● 長押し(0.15秒↑)</span> カーブ <span style={{color:'#d4af37',fontWeight:600}}>+2徳</span><br/>
-              <span style={{color:'#7b1fa2'}}>● 長押し(0.45秒↑)</span> ブレ玉 <span style={{color:'#d4af37',fontWeight:600}}>+3徳</span><br/>
-              <span style={{color:'#888',fontSize:10}}>閻魔はランダムに5方向のどこかへ飛ぶ</span>
+            <div style={{fontSize:11,color:'#444',marginBottom:16,lineHeight:1.9,background:'#e8f0fe',borderRadius:10,padding:'10px 12px',width:'100%',textAlign:'left'}}>
+              <b style={{color:'#333'}}>タップ</b> ストレート <span style={{color:'#d4af37',fontWeight:600}}>+1徳</span><br/>
+              <b style={{color:'#e65100'}}>長押し0.15秒↑</b> カーブ <span style={{color:'#d4af37',fontWeight:600}}>+2徳</span><br/>
+              <b style={{color:'#7b1fa2'}}>長押し0.45秒↑</b> ブレ玉 <span style={{color:'#d4af37',fontWeight:600}}>+3徳</span><br/>
+              <span style={{color:'#888',fontSize:10}}>閻魔はランダム5方向に飛ぶ ／ 稀に吹き飛ぶ</span>
             </div>
             {playerName&&<div style={{fontSize:12,color:'#1565c0',marginBottom:10}}>プレイヤー：<b>{playerName}</b> <button onClick={()=>{setNameInput(playerName);setNameModal(true);}} style={{fontSize:10,color:'#1976d2',background:'none',border:'none',cursor:'pointer',textDecoration:'underline'}}>変更</button></div>}
-            <button onClick={handleStart}
-              style={{background:'linear-gradient(135deg,#1976d2,#0d47a1)',color:'#fff',border:'none',borderRadius:50,padding:'14px 0',fontSize:16,fontWeight:700,cursor:'pointer',letterSpacing:2,width:'100%',marginBottom:16}}>
+            <button onClick={handleStart} style={{background:'linear-gradient(135deg,#1976d2,#0d47a1)',color:'#fff',border:'none',borderRadius:50,padding:'14px 0',fontSize:16,fontWeight:700,cursor:'pointer',letterSpacing:2,width:'100%',marginBottom:16}}>
               ゲームスタート
             </button>
-            {/* Global ranking */}
-            {(globalRank.length>0)&&<>
-              <p style={{fontSize:11,color:'#1565c0',marginBottom:6,letterSpacing:1,fontWeight:600}}>🌍 グローバルランキング TOP10</p>
-              <div style={{width:'100%',marginBottom:8}}>{globalRank.slice(0,10).map((r,i)=><RankRow key={i} r={r} i={i}/>)}</div>
-            </>}
-            {/* Local ranking */}
-            {!GAS_URL&&localRank.length>0&&<>
-              <p style={{fontSize:11,color:'#1565c0',marginBottom:6,letterSpacing:1}}>端末 TOP5</p>
-              <div style={{width:'100%'}}>{localRank.map((r,i)=><RankRow key={i} r={r} i={i}/>)}</div>
-            </>}
+            {globalRank.length>0&&<><p style={{fontSize:11,color:'#1565c0',marginBottom:6,fontWeight:600}}>🌍 グローバルTOP10</p><div style={{width:'100%',marginBottom:8}}>{globalRank.slice(0,10).map((r,i)=><RankRow key={i} r={r} i={i}/>)}</div></>}
+            {!GAS_URL&&localRank.length>0&&<><p style={{fontSize:11,color:'#1565c0',marginBottom:6}}>端末 TOP5</p><div style={{width:'100%'}}>{localRank.map((r,i)=><RankRow key={i} r={r} i={i}/>)}</div></>}
           </div>
         </div>
       )}
 
-      {/* ── NAME MODAL ── */}
       {nameModal&&(
-        <div style={{...overlay,background:'rgba(13,71,161,0.82)',zIndex:10}}>
-          <div style={{...panel,maxWidth:300}}>
+        <div style={{...OV,background:'rgba(13,71,161,0.82)',zIndex:10}}>
+          <div style={{...PAN,maxWidth:300}}>
             <div style={{fontSize:32,marginBottom:8}}>👤</div>
             <div style={{fontSize:18,fontWeight:700,color:'#1565c0',marginBottom:6}}>名前を登録</div>
-            <div style={{fontSize:12,color:'#666',marginBottom:16,lineHeight:1.6}}>グローバルランキングに表示される名前です（最大8文字）</div>
+            <div style={{fontSize:12,color:'#666',marginBottom:16,lineHeight:1.6}}>ランキングに表示される名前です（最大8文字）</div>
             <input type="text" value={nameInput} onChange={e=>setNameInput(e.target.value)}
               onKeyDown={e=>{if(e.key==='Enter')confirmName();}}
               maxLength={8} placeholder="名前を入力" autoFocus
-              style={{width:'100%',padding:'12px',border:'2px solid #1976d2',borderRadius:12,
-                fontSize:16,marginBottom:14,textAlign:'center',outline:'none',color:'#1a237e'}}/>
-            <button onClick={confirmName}
-              style={{width:'100%',padding:'13px',background:'linear-gradient(135deg,#1976d2,#0d47a1)',
-                color:'#fff',border:'none',borderRadius:50,fontSize:15,fontWeight:700,cursor:'pointer'}}>
+              style={{width:'100%',padding:'12px',border:'2px solid #1976d2',borderRadius:12,fontSize:16,marginBottom:14,textAlign:'center',outline:'none',color:'#1a237e'}}/>
+            <button onClick={confirmName} style={{width:'100%',padding:'13px',background:'linear-gradient(135deg,#1976d2,#0d47a1)',color:'#fff',border:'none',borderRadius:50,fontSize:15,fontWeight:700,cursor:'pointer'}}>
               決定してスタート
             </button>
             {playerName&&<button onClick={()=>setNameModal(false)} style={{marginTop:8,fontSize:12,color:'#999',background:'none',border:'none',cursor:'pointer'}}>キャンセル</button>}
@@ -461,29 +606,32 @@ function App(){
         </div>
       )}
 
-      {/* ── GAME OVER ── */}
       {phase==='gameover'&&(
-        <div style={{...overlay,background:'rgba(0,0,0,0.65)',paddingTop:20,paddingBottom:20}}>
+        <div style={{...OV,background:'rgba(0,0,0,0.65)',paddingTop:20,paddingBottom:20}}>
           <div style={{background:'rgba(10,10,10,0.97)',border:'1px solid rgba(255,255,255,0.1)',borderRadius:20,padding:'22px 20px',textAlign:'center',width:'89%',maxWidth:340,display:'flex',flexDirection:'column',alignItems:'center'}}>
-            <div style={{fontSize:72,fontWeight:900,color:'#fff',letterSpacing:7,lineHeight:1,marginBottom:6,fontFamily:'Hiragino Mincho ProN,serif',textShadow:'0 0 30px rgba(255,255,255,0.15)'}}>無念...</div>
+            <div style={{fontSize:72,fontWeight:900,color:'#fff',letterSpacing:7,lineHeight:1,marginBottom:6,fontFamily:'Hiragino Mincho ProN,serif',textShadow:'0 0 30px rgba(255,255,255,0.15)'}}>無念</div>
             <div style={{fontSize:12,color:'#666',marginBottom:3,letterSpacing:1}}>スコア</div>
             <div style={{fontSize:40,fontWeight:700,color:'#fff',marginBottom:16,lineHeight:1}}>{score}<span style={{fontSize:18,marginLeft:4}}>徳</span></div>
-            <div style={{width:'100%',padding:'13px',background:'rgba(255,255,255,0.06)',border:'1px solid rgba(255,255,255,0.12)',borderRadius:10,marginBottom:14}}>
-              <p style={{fontSize:12,color:'#888',marginBottom:4}}>外して見える景色がある...</p>
-              <p style={{fontSize:17,color:'#fff',fontWeight:700,marginBottom:12}}>たとえば、ひらまつ斎場とかね</p>
+
+            {/* ★ 変更されたキャッチコピー ★ */}
+            <div style={{width:'100%',padding:'16px',background:'rgba(255,255,255,0.06)',border:'1px solid rgba(255,255,255,0.12)',borderRadius:12,marginBottom:14}}>
+              <p style={{fontSize:13,color:'#aaa',marginBottom:10,lineHeight:1.8,fontStyle:'italic'}}>
+                外してこそ、見える景色があります。<br/>
+                <span style={{fontSize:11,color:'#666'}}>……例えば、ひらまつ斎場とか。</span>
+              </p>
               <a href="https://www.hiramatsu.website/" target="_blank" rel="noopener noreferrer"
                 style={{display:'inline-block',background:'rgba(255,255,255,0.92)',color:'#111',borderRadius:8,padding:'10px 22px',fontSize:14,fontWeight:700,textDecoration:'none'}}>
                 公式サイトを見る →
               </a>
             </div>
-            {/* Rankings */}
+
             {gasLoading&&<div style={{fontSize:12,color:'#888',marginBottom:8}}>ランキング更新中…</div>}
             {!gasLoading&&globalRank.length>0&&<>
               <p style={{fontSize:11,color:'#888',marginBottom:6,letterSpacing:1}}>🌍 グローバルTOP10</p>
               <div style={{width:'100%',marginBottom:12}}>
                 {globalRank.slice(0,10).map((r,i)=>(
                   <div key={i} style={{display:'flex',justifyContent:'space-between',padding:'4px 10px',borderRadius:6,marginBottom:2,background:r.name===playerName&&r.score===score?'rgba(212,175,55,0.15)':'transparent'}}>
-                    <span style={{color:['#f9a825','#90a4ae','#a1887f','#78909c','#78909c'][i]||'#666',fontWeight:700,fontSize:12,width:24}}>{i+1}</span>
+                    <span style={{color:['#f9a825','#90a4ae','#a1887f','#78909c','#78909c'][i]||'#666',fontWeight:700,fontSize:12,width:20}}>{i+1}</span>
                     <span style={{color:'#ddd',fontSize:12,flex:1,textAlign:'left'}}>{r.name}</span>
                     <span style={{color:'#ddd',fontSize:12}}>{r.score}徳</span>
                   </div>
@@ -495,14 +643,14 @@ function App(){
               <div style={{width:'100%',marginBottom:12}}>
                 {localRank.map((r,i)=>(
                   <div key={i} style={{display:'flex',justifyContent:'space-between',padding:'4px 10px',borderRadius:6,marginBottom:2}}>
-                    <span style={{color:['#f9a825','#90a4ae','#a1887f','#78909c','#78909c'][i]||'#666',fontWeight:700,fontSize:12,width:24}}>{i+1}</span>
+                    <span style={{color:['#f9a825','#90a4ae','#a1887f','#78909c','#78909c'][i]||'#666',fontWeight:700,fontSize:12,width:20}}>{i+1}</span>
                     <span style={{color:'#ccc',fontSize:12,flex:1,textAlign:'left'}}>{r.name}</span>
                     <span style={{color:'#ccc',fontSize:12}}>{r.score}徳</span>
                   </div>
                 ))}
               </div>
             </>}
-            <button onClick={()=>setPhase('start')} style={{background:'rgba(25,118,210,0.25)',color:'#64b5f6',border:'1px solid rgba(100,181,246,0.3)',borderRadius:50,padding:'12px 0',fontSize:15,cursor:'pointer',letterSpacing:2,width:'100%'}}>
+            <button onClick={()=>setPhase('start')} style={{background:'rgba(25,118,210,0.22)',color:'#64b5f6',border:'1px solid rgba(100,181,246,0.3)',borderRadius:50,padding:'12px 0',fontSize:15,cursor:'pointer',letterSpacing:2,width:'100%'}}>
               もう一度
             </button>
           </div>
@@ -511,7 +659,6 @@ function App(){
     </div>
   );
 }
-
 ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
 </script>
 </body>
